@@ -214,7 +214,9 @@ uvicorn app.main:app
 
 In another terminal, run `make frontend` from the repository root and open <http://localhost:5173>. Compare the predicted and observed curves, then inspect the same time on the residual chart.
 
-The seed supplies data for all 13 stations and bypasses the anomaly detector. Treat this as a snapshot. Its readings age out of the displayed time window. Older versions start fetching live data when the cache expires. Close the demo terminal when you finish so the next session uses your normal settings.
+The seed creates a [synthetic snapshot](docs/synthetic-data.md) for all 13 stations and bypasses the anomaly detector. The dashboard labels the snapshot and CSV filenames start with `synthetic_`. Expired cache entries stay synthetic. Readings eventually age out of the displayed time window.
+
+The seeder refuses to replace existing readings or another snapshot. Older demos lack a reliable marker, so recreate them at a fresh path. Close the demo terminal when you finish so the next session uses your normal settings.
 
 ### Tests
 
