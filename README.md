@@ -212,8 +212,9 @@ The [arrival-order regression](backend/tests/test_detector_order.py) replays eig
 Run the replay offline with `(cd backend && pytest -q tests/test_detector_order.py)`.
 
 ```bash
-cd backend && pytest -v      # 98 tests (or: make test-backend)
-cd frontend && npm test      # 36 tests (or: make test-frontend)
+(cd backend && pytest --collect-only -q)  # Show the current backend cases and count
+(cd backend && pytest -v)                 # or make test-backend
+(cd frontend && npm test)                 # or make test-frontend
 ```
 
 The backend suite covers the full cache lifecycle (cold → warm → expired → stale fallback), the full-window refresh invariant, upsert de-duplication, NOAA response parsing (sensor gaps, no-sensor stations, non-JSON maintenance pages), the retry policy (transient vs. deterministic failures, backoff timing with an injected sleeper), rate limiting (bucket math against a fake clock, `429`/`Retry-After` behavior, health-check exemption, bucket pruning), metrics (route-template labels, cardinality bounds), CSV export, flood-stage classification, the overview sweep (including one-station-failure resilience and a station with no tide prediction at all), history aggregation, gzip, and request validation — NOAA is mocked with `respx`, so everything runs offline in a few seconds. The MCP server's tool schema (names, argument names) is pinned by a real stdio round-trip against the running server, not just its internal helpers. The event path is covered without a broker: routing-key construction and the fail-soft publish are tested against a stubbed connection, and the detector's verdicts, redelivery idempotence (including a reading that raises both a flood and a surge verdict, and one that has already recorded half of them), and dead-lettering decisions are tested by calling the message handler directly. In CI the same suite also runs against a real `postgres:16`. The frontend suite covers the tide math (series merging, surge residual, next-extreme detection, axis ticks, unit conversion) and URL state round-tripping.
