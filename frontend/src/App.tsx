@@ -40,6 +40,7 @@ function LoadingSkeleton() {
 export default function App() {
   const [stations, setStations] = useState<Station[]>([])
   const [stationsError, setStationsError] = useState<string | null>(null)
+  const [synthetic, setSynthetic] = useState(false)
   const [overview, setOverview] = useState<StationOverview[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(initialState.station)
   const [product, setProduct] = useState<Product>(initialState.product)
@@ -104,7 +105,12 @@ export default function App() {
   useEffect(() => {
     const ctrl = new AbortController()
     fetchOverview(ctrl.signal)
-      .then((data) => setOverview(data.stations))
+      .then((data) => {
+        if (!ctrl.signal.aborted) {
+          setOverview(data.stations)
+          setSynthetic(data.synthetic === true)
+        }
+      })
       .catch(() => {
         // map falls back to uncolored markers; not worth an error state
       })
@@ -157,7 +163,11 @@ export default function App() {
         <img src="/wave.svg" alt="" width={30} height={30} />
         <div className="app-title">
           <h1>Tideline</h1>
-          <p>NOAA water levels vs. predicted tide</p>
+          <p>
+            {synthetic || observed?.source === 'demo'
+              ? 'Synthetic observations and predictions'
+              : 'NOAA water levels vs. predicted tide'}
+          </p>
         </div>
         <SourceBadge series={observed} />
       </header>

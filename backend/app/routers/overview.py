@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
 from ..database import get_db
+from ..models import DemoRun
 from ..noaa import NoaaClient
 from ..schemas import OverviewOut, StationOverviewOut
 from ..service import get_overview
@@ -21,5 +22,6 @@ def overview(
     come back with null values rather than failing the whole response.
     """
     return OverviewOut(
-        stations=[StationOverviewOut.model_validate(row) for row in get_overview(db, client)]
+        synthetic=db.get(DemoRun, 1) is not None,
+        stations=[StationOverviewOut.model_validate(row) for row in get_overview(db, client)],
     )

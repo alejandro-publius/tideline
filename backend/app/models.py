@@ -6,6 +6,17 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
 
 
+class DemoRun(Base):
+    """A single marker on databases populated with simulated readings."""
+
+    __tablename__ = "demo_run"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    generated_at: Mapped[datetime] = mapped_column(DateTime)
+    days: Mapped[int]
+    random_seed: Mapped[str] = mapped_column(String(64))
+
+
 class Station(Base):
     """A NOAA CO-OPS observation station."""
 

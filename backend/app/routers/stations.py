@@ -2,14 +2,14 @@ from collections.abc import Iterator
 from datetime import timedelta
 from enum import Enum
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, aliased
 
 from ..config import get_settings
 from ..database import get_db
-from ..models import Reading, Station
+from ..models import DemoRun, Reading, Station
 from ..noaa import NoaaClient, make_noaa_client
 from ..schemas import DailySurgeOut, ReadingOut, SeriesOut, StationOut
 from ..service import (
@@ -81,6 +81,7 @@ def get_predictions(
 @router.get("/{station_id}/history", response_model=list[DailySurgeOut])
 def get_history(
     station_id: str,
+    response: Response,
     days: int = Query(default=30, ge=1, le=365),
     db: Session = Depends(get_db),
 ) -> list[DailySurgeOut]:
@@ -91,6 +92,8 @@ def get_history(
     prediction at the same timestamp, then aggregated per UTC day.
     """
     station = _get_station(db, station_id)
+    if db.get(DemoRun, 1) is not None:
+        response.headers["X-Tideline-Source"] = "synthetic"
     return [
         DailySurgeOut(
             day=row.day,
@@ -141,11 +144,12 @@ def export_history(
             yield f"{ts.isoformat()}Z,{obs},{pred},{round(obs - pred, 3)}\n"
 
     filename = f"tideline_{station.id}_{days}d.csv"
-    return StreamingResponse(
-        csv_lines(),
-        media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
-    )
+    headers = {}
+    if db.get(DemoRun, 1) is not None:
+        filename = "synthetic_" + filename
+        headers["X-Tideline-Source"] = "synthetic"
+    headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return StreamingResponse(csv_lines(), media_type="text/csv", headers=headers)
 
 
 def _series_response(db, client, station, product, begin, end) -> SeriesOut:

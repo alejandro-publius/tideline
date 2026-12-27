@@ -36,7 +36,8 @@ def test_seeded_demo_serves_every_endpoint_without_touching_noaa(client, db):
     assert len(csv_rows) > 100, "a dense 6-minute series, not a handful of points"
 
     readings = client.get("/api/stations/9414290/readings?hours=24").json()
-    assert readings["source"] == "cache", "freshly seeded fetch-log means no refetch"
+    assert readings["source"] == "demo"
+    assert overview.json()["synthetic"] is True
     assert readings["readings"]
 
     assert route.call_count == 0, "seeded data must serve entirely offline"

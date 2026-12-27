@@ -50,6 +50,7 @@ class StationOverviewOut(BaseModel):
 
 
 class OverviewOut(BaseModel):
+    synthetic: bool = False
     stations: list[StationOverviewOut]
 
 
@@ -88,7 +89,7 @@ class AnomaliesOut(BaseModel):
 class SeriesOut(BaseModel):
     station_id: str
     product: str
-    source: Literal["noaa", "cache", "stale"]
+    source: Literal["noaa", "cache", "stale", "demo"]
     fetched_at: datetime | None
     readings: list[ReadingOut]
 

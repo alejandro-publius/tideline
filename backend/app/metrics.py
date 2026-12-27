@@ -62,7 +62,7 @@ NOAA_RETRIES = _counter(
 CACHE_LOOKUPS = _counter(
     "tideline_cache_lookups_total",
     "Series cache lookups, by where the data came from.",
-    ("result",),  # noaa (miss) | cache (hit) | stale (miss, NOAA down)
+    ("result",),  # noaa (miss) | cache (hit) | stale (NOAA down) | demo
 )
 RATE_LIMITED = _counter(
     "tideline_rate_limited_total",
