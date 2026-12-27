@@ -19,7 +19,7 @@ import logging
 import signal
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from types import FrameType
 
 import pika
@@ -32,6 +32,7 @@ from . import metrics
 from .config import get_settings
 from .database import make_engine
 from .logging_config import configure_logging
+from .measurements import reading_value
 from .models import Anomaly, Reading, Station
 from .service import flood_stage, utcnow
 
@@ -202,13 +203,16 @@ def parse(body: bytes) -> tuple[str, str, datetime, float]:
     """
     try:
         payload = json.loads(body)
-        return (
-            str(payload["station_id"]),
-            str(payload["product"]),
-            datetime.fromisoformat(payload["ts"]),
-            float(payload["value"]),
-        )
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        station, product = payload["station_id"], payload["product"]
+        if not all(isinstance(key, str) and key.strip() for key in (station, product)):
+            raise ValueError("missing station or product")
+        if "T" not in payload["ts"]:
+            raise ValueError("expected an ISO-8601 timestamp with a time")
+        ts = datetime.fromisoformat(payload["ts"])
+        if ts.tzinfo is not None:
+            ts = ts.astimezone(UTC).replace(tzinfo=None)
+        return station, product, ts, reading_value(payload["value"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise Unprocessable(f"malformed reading event: {exc}") from exc
 
 
