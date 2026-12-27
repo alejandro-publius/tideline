@@ -19,12 +19,12 @@ from sqlalchemy.orm import Session, aliased
 from . import metrics
 from .broker import ReadingEvent, get_publisher
 from .config import get_settings
-from .models import Anomaly, FetchLog, Reading, Station
+from .models import Anomaly, DemoRun, FetchLog, Reading, Station
 from .noaa import NoaaClient, NoaaError
 
 logger = logging.getLogger("tideline.service")
 
-Source = Literal["noaa", "cache", "stale"]
+Source = Literal["noaa", "cache", "stale", "demo"]
 
 # Widest range the API serves; refreshes always cover it in full.
 MAX_LOOKBACK_HOURS = 72
@@ -37,7 +37,7 @@ class UpstreamUnavailable(Exception):
 
 @dataclass
 class SeriesResult:
-    source: Source  # "noaa" (fresh pull) | "cache" (within TTL) | "stale" (NOAA down)
+    source: Source
     fetched_at: datetime | None
     readings: list[Reading]
 
@@ -73,7 +73,9 @@ def get_series(
     now = utcnow()
     source: Source = "cache"
 
-    if log is None or now - log.fetched_at >= _ttl_for(product):
+    if db.get(DemoRun, 1) is not None:
+        source = "demo"
+    elif log is None or now - log.fetched_at >= _ttl_for(product):
         try:
             fetch_begin, fetch_end = _fetch_window(product, now)
             series = client.fetch_series(station.id, product, fetch_begin, fetch_end)
@@ -197,6 +199,8 @@ def _refresh_stale_series(
     SQLite writes stay on the calling thread. Stations NOAA fails for
     are simply skipped — an overview must not die on one bad station.
     """
+    if db.get(DemoRun, 1) is not None:
+        return
     now = utcnow()
     stale = [
         (station, product)

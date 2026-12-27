@@ -7,9 +7,9 @@ component for the astronomical *prediction*, and an *observed* level equal to
 that prediction plus a slowly varying **surge residual** (the storm-and-wind
 signal this app exists to surface) and a little measurement noise.
 
-Fetch-log rows are written as "just refreshed" for every (station, product),
-so `/overview` and the series endpoints serve entirely from the database and
-never reach for NOAA.
+Use a fresh database. A persistent marker keeps the API and background
+sweeps from fetching NOAA observations after the cache would have expired.
+The snapshot ages in real time. Use another fresh path to generate a new one.
 
     python -m app.seed_demo            # 14 days into a fresh database
     python -m app.seed_demo --days 30
@@ -20,11 +20,11 @@ import math
 import random
 from datetime import timedelta
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .database import Base, SessionLocal, engine, ensure_schema
-from .models import FetchLog, Reading, Station
+from .models import Anomaly, DemoRun, FetchLog, Reading, Station
 from .seed import seed_stations
 from .service import MAX_LOOKBACK_HOURS, OVERVIEW_PRODUCTS, PREDICTIONS_LOOKAHEAD_HOURS, utcnow
 
@@ -59,17 +59,22 @@ def _station_phase(station_id: str) -> float:
 
 
 def seed_demo(db: Session, days: int = 14, seed: int = 1234) -> int:
-    """Reset readings and fill the database with `days` of synthetic history.
-
-    Returns the number of reading rows written. Existing readings and fetch-log
-    rows are cleared first, so the result is a clean, reproducible demo state.
-    """
-    seed_stations(db)
-    db.execute(delete(Reading))
-    db.execute(delete(FetchLog))
+    """Fill an unused database and record its provenance in the same transaction."""
+    if days < 1:
+        raise ValueError("days must be positive")
+    if len(str(seed)) > 64:
+        raise ValueError("seed is too long")
+    db.flush()
+    for table in (Reading, FetchLog, Anomaly, DemoRun):
+        if db.scalar(select(table).limit(1)) is not None:
+            raise ValueError(
+                "Data already exists. Set TIDELINE_DATABASE_URL to a fresh demo database."
+            )
+    seed_stations(db, commit=False)
 
     now = utcnow().replace(second=0, microsecond=0)
     now -= timedelta(minutes=now.minute % 6)  # align to the 6-minute grid
+    db.add(DemoRun(id=1, generated_at=now, days=days, random_seed=str(seed)))
     start = now - timedelta(hours=MAX_LOOKBACK_HOURS) - timedelta(days=days)
     pred_end = now + timedelta(hours=PREDICTIONS_LOOKAHEAD_HOURS)
 
@@ -123,11 +128,16 @@ def main() -> None:
     parser.add_argument("--days", type=int, default=14, help="days of history to generate")
     parser.add_argument("--seed", type=int, default=1234, help="RNG seed for reproducibility")
     args = parser.parse_args()
+    if args.days < 1:
+        parser.error("--days must be positive")
 
     Base.metadata.create_all(engine)
     ensure_schema(engine)
     with SessionLocal() as db:
-        rows = seed_demo(db, days=args.days, seed=args.seed)
+        try:
+            rows = seed_demo(db, days=args.days, seed=args.seed)
+        except ValueError as exc:
+            parser.error(str(exc))
         stations = db.scalar(select(func.count()).select_from(Station))
     print(f"Seeded {rows} readings across {stations} stations ({args.days} days of history).")
 

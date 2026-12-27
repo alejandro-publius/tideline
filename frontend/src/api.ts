@@ -30,7 +30,7 @@ async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 export const fetchStations = (signal?: AbortSignal) => getJson<Station[]>('/api/stations', signal)
 
 export const fetchOverview = (signal?: AbortSignal) =>
-  getJson<{ stations: StationOverview[] }>('/api/overview', signal)
+  getJson<{ stations: StationOverview[]; synthetic?: boolean }>('/api/overview', signal)
 
 export const fetchReadings = (
   stationId: string,

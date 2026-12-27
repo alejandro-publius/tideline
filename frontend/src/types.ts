@@ -14,7 +14,7 @@ export type FloodStage = 'minor' | 'moderate' | 'major'
 
 export type Product = 'water_level' | 'water_temperature'
 
-export type SeriesSource = 'noaa' | 'cache' | 'stale'
+export type SeriesSource = 'noaa' | 'cache' | 'stale' | 'demo'
 
 export interface Reading {
   ts: string // ISO 8601, UTC

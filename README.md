@@ -1,15 +1,13 @@
 # Tideline 🌊
 
-**Live NOAA water levels vs. astronomical tide predictions — and the surge residual between them.**
+Tideline shows how far coastal water levels rise above or fall below the predicted tide at 13 NOAA stations. Compare the curves, inspect the difference and export the readings as CSV.
+
+[Run locally](#running-locally) · [Try synthetic data](#demo-data-no-noaa-needed) · [Explore the API](#api)
 
 [![CI](https://github.com/alejandro-publius/tideline/actions/workflows/ci.yml/badge.svg)](https://github.com/alejandro-publius/tideline/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/alejandro-publius/tideline/branch/main/graph/badge.svg)](https://codecov.io/gh/alejandro-publius/tideline)
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](backend/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-
-There is no public instance to link to. Tideline runs locally in two commands (see [Running locally](#running-locally)) and deploys in one click from the `render.yaml` Blueprint (see [DEPLOY.md](DEPLOY.md) and [Deploying](#deploying-to-render-free-tier)); with the bundled demo seed it needs no network at all.
-
-Tideline pulls real-time coastal data from the [NOAA CO-OPS API](https://api.tidesandcurrents.noaa.gov/api/prod/), caches it in SQLite, and shows each station's **observed water level** against the **astronomical prediction** (the tide as pure celestial mechanics would have it). The difference between the two — the **surge residual** — is the interesting part: it's the signature of storm surge, wind setup, and pressure anomalies that the tide tables can't see.
 
 ![Tideline dashboard](docs/screenshots/dashboard.png)
 
@@ -18,12 +16,14 @@ Tideline pulls real-time coastal data from the [NOAA CO-OPS API](https://api.tid
   <img src="docs/screenshots/mobile.png" alt="Mobile layout" width="24%">
 </p>
 
+**Reading the chart.** Subtract the predicted tide from the observed water level to get the residual. A reading of 1.8 m against a 1.5 m prediction means the water is 30 cm higher than expected. The difference alone cannot tell you the cause.
+
 ## Features
 
 - **National surge overview** — map markers turn red/blue when a station runs beyond ±0.15 m of its predicted tide, so one glance shows which coast is anomalous right now
 - **Interactive station map** — 13 NOAA stations across both coasts, Gulf, and Hawaii; click a marker or use the dropdown (the map pans to off-screen picks)
 - **Observed vs. predicted overlay chart** with a "now" marker, so you can see the upcoming tide as well as the last few days
-- **Surge residual chart** — a diverging mini-chart of observed − predicted with a crosshair synced to the main chart; a rising residual is what a storm looks like
+- **Surge residual chart** — a diverging mini-chart of observed − predicted with a crosshair synced to the main chart
 - **Next high/low tide** with a live countdown, derived from the prediction series
 - **Shareable URLs** — station, product, and time range round-trip through the query string
 - **Read-through cache with graceful degradation** — repeated requests serve from SQLite; if NOAA is unreachable the API returns the last known data flagged `stale`, and the UI offers a retry
@@ -197,19 +197,33 @@ Only readings the cache newly stores are published, so anomalies appear after a 
 
 ### Demo data (no NOAA needed)
 
-To explore the full app offline — map colors, surge history, CSV export — seed realistic synthetic tides (semidiurnal + diurnal predictions, plus an observed level with a storm-surge residual):
+After installing the [backend and frontend dependencies](#running-locally), stop any running API server. Use a separate database for synthetic data. **Use a fresh path each time. Older versions of the seed command clear readings and fetch logs in the selected database.**
+
+From the repository root, start the demo backend in a fresh terminal.
 
 ```bash
-cd backend && python -m app.seed_demo --days 14
+cd backend
+source .venv/bin/activate
+export TIDELINE_DATABASE_URL="sqlite:///$(mktemp -d)/tideline-demo.db"
+export TIDELINE_HISTORY_REFRESH_MINUTES=0
+export TIDELINE_CACHE_TTL_MINUTES=1440
+export TIDELINE_PREDICTIONS_TTL_MINUTES=1440
+python -m app.seed_demo --days 14
+uvicorn app.main:app
 ```
 
-This populates the database and marks the cache fresh, so every endpoint serves without a live NOAA connection — handy for a reviewer or a screenshot.
+In another terminal, run `make frontend` from the repository root and open <http://localhost:5173>. Compare the predicted and observed curves, then inspect the same time on the residual chart.
+
+The seed creates a [synthetic snapshot](docs/synthetic-data.md) for all 13 stations and bypasses the anomaly detector. The dashboard labels the snapshot and CSV filenames start with `synthetic_`. Expired cache entries stay synthetic. Readings eventually age out of the displayed time window.
+
+The seeder refuses to replace existing readings or another snapshot. Older demos lack a reliable marker, so recreate them at a fresh path. Close the demo terminal when you finish so the next session uses your normal settings.
 
 ### Tests
 
 ```bash
-cd backend && pytest -v      # 98 tests (or: make test-backend)
-cd frontend && npm test      # 36 tests (or: make test-frontend)
+# From the repository root, with the backend environment activated
+(cd backend && pytest -v)
+(cd frontend && npm test)
 ```
 
 The backend suite covers the full cache lifecycle (cold → warm → expired → stale fallback), the full-window refresh invariant, upsert de-duplication, NOAA response parsing (sensor gaps, no-sensor stations, non-JSON maintenance pages), the retry policy (transient vs. deterministic failures, backoff timing with an injected sleeper), rate limiting (bucket math against a fake clock, `429`/`Retry-After` behavior, health-check exemption, bucket pruning), metrics (route-template labels, cardinality bounds), CSV export, flood-stage classification, the overview sweep (including one-station-failure resilience and a station with no tide prediction at all), history aggregation, gzip, and request validation — NOAA is mocked with `respx`, so everything runs offline in a few seconds. The MCP server's tool schema (names, argument names) is pinned by a real stdio round-trip against the running server, not just its internal helpers. The event path is covered without a broker: routing-key construction and the fail-soft publish are tested against a stubbed connection, and the detector's verdicts, redelivery idempotence (including a reading that raises both a flood and a surge verdict, and one that has already recorded half of them), and dead-lettering decisions are tested by calling the message handler directly. In CI the same suite also runs against a real `postgres:16`. The frontend suite covers the tide math (series merging, surge residual, next-extreme detection, axis ticks, unit conversion) and URL state round-tripping.

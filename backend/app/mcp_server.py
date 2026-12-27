@@ -23,11 +23,11 @@ logic and are unit-tested directly against a database session.
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
-from sqlalchemy import select
+from sqlalchemy import inspect, select
 from sqlalchemy.orm import Session
 
 from .database import SessionLocal
-from .models import Station
+from .models import DemoRun, Station
 from .service import daily_surge, overview_from_db
 
 mcp = FastMCP(
@@ -60,10 +60,19 @@ def _list_stations(db: Session) -> list[dict[str, Any]]:
     ]
 
 
+def _provenance(db: Session) -> dict[str, bool]:
+    # This read-only process may open a database created by an older API.
+    if inspect(db.connection()).has_table(DemoRun.__tablename__) and db.get(DemoRun, 1) is not None:
+        return {"synthetic": True}
+    return {}
+
+
 def _surge_overview(db: Session) -> list[dict[str, Any]]:
     rows = overview_from_db(db)
+    provenance = _provenance(db)
     out: list[dict[str, Any]] = [
         {
+            **provenance,
             "station_id": r.station.id,
             "name": r.station.name,
             "state": r.station.state,
@@ -88,8 +97,14 @@ def _station_surge(db: Session, station_id: str) -> dict[str, Any]:
         raise ValueError(f"Unknown station {station_id!r}. Call list_stations for valid ids.")
     match = next((r for r in overview_from_db(db) if r.station.id == station_id), None)
     if match is None or match.observed is None:
-        return {"station_id": station_id, "name": station.name, "available": False}
+        return {
+            **_provenance(db),
+            "station_id": station_id,
+            "name": station.name,
+            "available": False,
+        }
     return {
+        **_provenance(db),
         "station_id": station_id,
         "name": station.name,
         "state": station.state,
@@ -109,6 +124,7 @@ def _surge_history(db: Session, station_id: str, days: int) -> dict[str, Any]:
     days = max(1, min(days, 365))
     history = daily_surge(db, station_id, days)
     return {
+        **_provenance(db),
         "station_id": station_id,
         "name": station.name,
         "days": days,

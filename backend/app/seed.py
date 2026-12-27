@@ -32,7 +32,7 @@ SEED_STATIONS: list[
 ]
 
 
-def seed_stations(db: Session) -> None:
+def seed_stations(db: Session, *, commit: bool = True) -> None:
     for sid, name, state, lat, lon, minor, moderate, major in SEED_STATIONS:
         station = db.get(Station, sid)
         if station is None:
@@ -53,4 +53,7 @@ def seed_stations(db: Session) -> None:
             station.flood_minor = minor
             station.flood_moderate = moderate
             station.flood_major = major
-    db.commit()
+    if commit:
+        db.commit()
+    else:
+        db.flush()
