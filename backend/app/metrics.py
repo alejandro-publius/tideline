@@ -70,8 +70,8 @@ RATE_LIMITED = _counter(
 )
 ANOMALY_EVENTS = _counter(
     "tideline_anomaly_events_total",
-    "Reading events processed by the detector, by verdict.",
-    # flood | surge | clear | duplicate (redelivery) | dead_lettered | requeued
+    "New anomaly rows by kind and other detector outcomes.",
+    # flood | surge | no_verdict | duplicate | dead_lettered | requeued
     ("result",),
 )
 READINGS_PUBLISHED = _counter(

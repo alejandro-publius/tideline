@@ -28,7 +28,7 @@ Tideline pulls real-time coastal data from the [NOAA CO-OPS API](https://api.tid
 - **Shareable URLs** — station, product, and time range round-trip through the query string
 - **Read-through cache with graceful degradation** — repeated requests serve from SQLite; if NOAA is unreachable the API returns the last known data flagged `stale`, and the UI offers a retry
 - **Resilient NOAA pipeline** — transient upstream failures (network errors, 5xx) retry with exponential backoff; deterministic ones fail fast and degrade to the stale cache instead of hammering a struggling API
-- **Event-driven anomaly detection** — newly stored readings are published to a RabbitMQ exchange and judged by a separate consumer process, against both the station's NWS flood thresholds and its astronomical tide prediction, so a crossing is recorded when it happens rather than when someone opens the dashboard; the findings are served at `GET /api/anomalies`
+- **Event-driven anomaly detection** — an optional RabbitMQ consumer checks stored observations against flood thresholds and tide predictions. `GET /api/anomalies` serves the findings.
 - **Rate-limited, observable API** — per-client token bucket (`429` + `Retry-After`, health checks exempt) and Prometheus-format counters at `/api/metrics`: requests by route, cache hit/miss/stale, NOAA outcomes and retries, throttles
 - **CSV dataset export** — each station's accumulated observed/predicted/surge history as an analysis-ready download, one click from the dashboard
 - Stations without a sensor for a product (SF has no thermometer!) get a friendly empty state, not an error
@@ -73,18 +73,18 @@ All timestamps are stored as naive UTC and serialized with an explicit `Z` suffi
 
 ### The event path
 
-Serving data and judging it are different jobs with different failure modes, so they run as different processes. Every genuinely new reading the cache stores is published — after the commit, never before — to a durable RabbitMQ topic exchange (`tideline.readings`) under the routing key `reading.<product>`. A consumer process (`backend/app/detector.py`) binds the queue `anomaly.detector` to `reading.*` and evaluates each water-level reading two ways:
+With RabbitMQ enabled, the cache publishes new readings after each product commits to the database. It uses the durable topic exchange `tideline.readings` with routing key `reading.<product>`. A [separate consumer](backend/app/detector.py) binds the queue `anomaly.detector` to `reading.*` and evaluates water levels in two ways.
 
-- **Flood** — the absolute level against that station's published NWS minor/moderate/major thresholds.
-- **Surge** — the residual against the astronomical prediction for the *same* timestamp, which catches what an absolute threshold cannot: 1.4 m is unremarkable at high tide and alarming at low tide. Anything beyond ±`TIDELINE_SURGE_THRESHOLD_M` (default 0.15 m) is recorded; a timestamp with no prediction yields no verdict, since a missing prediction is an absence of evidence rather than evidence of calm.
+- **Flood** compares an observation with the station's configured thresholds, even if the tide prediction is missing.
+- **Surge** requires an observation and a prediction for the same station and UTC timestamp. The detector flags an absolute difference at or above `TIDELINE_SURGE_THRESHOLD_M` (default 0.15 m), after rounding to the nearest millimetre. If the prediction arrives later, its event triggers a fresh check of the stored observation. Every finding retains the observation's time and value.
 
-Findings persist to an `anomalies` table and are served at `GET /api/anomalies`. That endpoint is a plain read of what the detector already wrote — no NOAA call, no recomputation — so if the detector is down the list goes stale and visibly says so, rather than quietly recalculating and hiding the fact.
+`GET /api/anomalies` reads the stored findings. Missing pairs, delayed processing and lost events can all leave gaps. An empty feed gives no assurance about current conditions. For official warnings, consult the [National Weather Service](https://www.weather.gov/).
 
-Three properties fall out of running detection off a queue:
+Three properties of the queue matter here.
 
-1. **Detection stops being observer-dependent.** A station that crosses its flood stage at 03:00 is recorded at 03:00, not the next time someone loads the dashboard. Adding a second reaction later — alerting, archiving — is a new queue bound to the existing exchange, not another branch inside the ingest path.
-2. **Publishing fails soft.** A publish to an unreachable broker is logged and counted, never raised: the API keeps serving reads exactly as before, and the degradation is "no new anomaly rows", not "no data". Setting `TIDELINE_BROKER_URL` to empty disables publishing entirely, which is how the tests and a broker-less local run work.
-3. **Delivery is at-least-once, so duplicate processing is normal rather than exceptional.** A message is acknowledged only once its work is committed, which means a consumer that dies mid-message sees that message again on restart. Anomaly rows are keyed on `(station_id, product, ts, kind)` and writes skip what is already recorded, so a redelivery is a no-op instead of a second row. Messages that can never succeed — a malformed payload — are dead-lettered to `anomaly.detector.dead` rather than retried forever in front of everything queued behind them.
+1. **Timing.** The background sweep can trigger detection while the dashboard is closed. The observation time (`ts`) can precede the time the detector recorded it (`detected_at`).
+2. **Outages.** Publishing failures are logged and counted. Cached data stays available, but there is no automatic backfill of lost events. Leaving `TIDELINE_BROKER_URL` empty disables publishing.
+3. **Redelivery.** The consumer acknowledges a message after committing its work. The key `(station_id, product, ts, kind)` allows a later surge finding alongside a flood finding without duplicating either. The detector's process-local counters count newly written rows by kind. Events with no finding, including incomplete pairs, use `no_verdict` (formerly `clear`). Malformed messages go to `anomaly.detector.dead`.
 
 The decisions behind this shape — cache vs. scheduled ingestion, SQLite-first, the retry policy, in-process rate limiting, [RabbitMQ rather than Kafka](docs/adr/0007-event-driven-anomaly-detection.md) — are written up as [architecture decision records](docs/adr/).
 
@@ -206,6 +206,10 @@ cd backend && python -m app.seed_demo --days 14
 This populates the database and marks the cache fresh, so every endpoint serves without a live NOAA connection — handy for a reviewer or a screenshot.
 
 ### Tests
+
+The [arrival-order regression](backend/tests/test_detector_order.py) replays eight synthetic pairs through the cache and a synchronous stand-in for RabbitMQ. At revision `793560e`, processing observations before predictions recorded **0 of 5** expected surge findings, versus **5 of 5** in the reverse order. The test now requires all five and both flood findings in either order, with no extra rows on replay. This checks pairing and threshold logic only. It does not estimate real-world detection accuracy or broker reliability.
+
+Run the replay offline with `(cd backend && pytest -q tests/test_detector_order.py)`.
 
 ```bash
 cd backend && pytest -v      # 98 tests (or: make test-backend)
