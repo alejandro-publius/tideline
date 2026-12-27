@@ -207,14 +207,13 @@ This populates the database and marks the cache fresh, so every endpoint serves 
 
 ### Tests
 
-The [arrival-order regression](backend/tests/test_detector_order.py) replays eight synthetic pairs through the cache and a synchronous stand-in for RabbitMQ. At revision `793560e`, processing observations before predictions recorded **0 of 5** expected surge findings, versus **5 of 5** in the reverse order. The test now requires all five and both flood findings in either order, with no extra rows on replay. This checks pairing and threshold logic only. It does not estimate real-world detection accuracy or broker reliability.
-
-Run the replay offline with `(cd backend && pytest -q tests/test_detector_order.py)`. It sends the same eight synthetic pairs in both orders. Each order must produce five surge findings and two flood findings. Replaying the events in reverse must leave those counts unchanged. This exercises the storage and consumer logic with a local publisher stub. It cannot measure delivery reliability in a live broker.
+The [arrival-order regression](backend/tests/test_detector_order.py) sends eight synthetic observation and prediction pairs through the cache. At revision [793560e](https://github.com/alejandro-publius/tideline/commit/793560e2dc614237ba71d2669caa662cfaaeaeb4), the detector recorded **0 of 5** expected surge findings when observations arrived first and **5 of 5** when predictions arrived first. The test now requires all five surge findings and both flood crossings in either order, with no extra rows on redelivery. A local stand-in for RabbitMQ keeps the test offline. It cannot establish broker reliability or field accuracy.
 
 ```bash
-(cd backend && pytest --collect-only -q)  # Show the current backend cases and count
-(cd backend && pytest -v)                 # or make test-backend
-(cd frontend && npm test)                 # or make test-frontend
+(cd backend && pytest -q tests/test_detector_order.py)  # Replay both arrival orders
+(cd backend && pytest --collect-only -q)               # Show the backend cases and count
+(cd backend && pytest -v)                              # or make test-backend
+(cd frontend && npm test)                              # or make test-frontend
 ```
 
 The backend suite covers the full cache lifecycle (cold → warm → expired → stale fallback), the full-window refresh invariant, upsert de-duplication, NOAA response parsing (sensor gaps, no-sensor stations, non-JSON maintenance pages), the retry policy (transient vs. deterministic failures, backoff timing with an injected sleeper), rate limiting (bucket math against a fake clock, `429`/`Retry-After` behavior, health-check exemption, bucket pruning), metrics (route-template labels, cardinality bounds), CSV export, flood-stage classification, the overview sweep (including one-station-failure resilience and a station with no tide prediction at all), history aggregation, gzip, and request validation — NOAA is mocked with `respx`, so everything runs offline in a few seconds. The MCP server's tool schema (names, argument names) is pinned by a real stdio round-trip against the running server, not just its internal helpers. The event path is covered without a broker: routing-key construction and the fail-soft publish are tested against a stubbed connection, and the detector's verdicts, redelivery idempotence (including a reading that raises both a flood and a surge verdict, and one that has already recorded half of them), and dead-lettering decisions are tested by calling the message handler directly. In CI the same suite also runs against a real `postgres:16`. The frontend suite covers the tide math (series merging, surge residual, next-extreme detection, axis ticks, unit conversion) and URL state round-tripping.
