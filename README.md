@@ -26,7 +26,7 @@ Tideline pulls real-time coastal data from the [NOAA CO-OPS API](https://api.tid
 - **Surge residual chart** — a diverging mini-chart of observed − predicted with a crosshair synced to the main chart; a rising residual is what a storm looks like
 - **Next high/low tide** with a live countdown, derived from the prediction series
 - **Shareable URLs** — station, product, and time range round-trip through the query string
-- **Read-through cache with graceful degradation** — repeated requests serve from SQLite; if NOAA is unreachable the API returns the last known data flagged `stale`, and the UI offers a retry
+- **Read-through cache** — a failed NOAA refresh can return stored data marked `stale`. The dashboard identifies stale observations and forecasts separately, including on mobile.
 - **Resilient NOAA pipeline** — transient upstream failures (network errors, 5xx) retry with exponential backoff; deterministic ones fail fast and degrade to the stale cache instead of hammering a struggling API
 - **Event-driven anomaly detection** — an optional RabbitMQ consumer checks stored observations against flood thresholds and tide predictions. `GET /api/anomalies` serves the findings.
 - **Rate-limited, observable API** — per-client token bucket (`429` + `Retry-After`, health checks exempt) and Prometheus-format counters at `/api/metrics`: requests by route, cache hit/miss/stale, NOAA outcomes and retries, throttles
@@ -69,7 +69,7 @@ The cache is the heart of the backend (`backend/app/service.py`):
 3. Readings are **upserted**, so history accumulates across pulls and re-fetches never duplicate rows.
 4. If NOAA errors or times out, previously cached data is served with `source: "stale"` — the dashboard stays useful through an upstream outage and says so in the header badge.
 
-All timestamps are stored as naive UTC and serialized with an explicit `Z` suffix; the frontend renders them in the viewer's local time.
+All timestamps are stored as naive UTC and serialized with an explicit `Z` suffix. The frontend renders them in the viewer's local time. The badge gives the fetch time and the Observed tile gives the observation time. If only the prediction request fails, the dashboard still compares the latest observation to the minor flood threshold. A missing match leaves the residual unknown even if an older pair was complete.
 
 ### The event path
 
@@ -209,7 +209,7 @@ This populates the database and marks the cache fresh, so every endpoint serves 
 
 The [arrival-order regression](backend/tests/test_detector_order.py) replays eight synthetic pairs through the cache and a synchronous stand-in for RabbitMQ. At revision `793560e`, processing observations before predictions recorded **0 of 5** expected surge findings, versus **5 of 5** in the reverse order. The test now requires all five and both flood findings in either order, with no extra rows on replay. This checks pairing and threshold logic only. It does not estimate real-world detection accuracy or broker reliability.
 
-Run the replay offline with `(cd backend && pytest -q tests/test_detector_order.py)`.
+Run the replay offline with `(cd backend && pytest -q tests/test_detector_order.py)`. It sends the same eight synthetic pairs in both orders. Each order must produce five surge findings and two flood findings. Replaying the events in reverse must leave those counts unchanged. This exercises the storage and consumer logic with a local publisher stub. It cannot measure delivery reliability in a live broker.
 
 ```bash
 (cd backend && pytest --collect-only -q)  # Show the current backend cases and count

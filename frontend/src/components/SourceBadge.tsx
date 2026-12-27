@@ -1,20 +1,33 @@
-import { fmtTime } from '../lib/tides'
+import { fmtDayTime } from '../lib/tides'
 import type { Series } from '../types'
 
-const LABELS = {
-  noaa: { text: 'Live from NOAA', className: 'badge badge--live' },
-  cache: { text: 'Cached', className: 'badge badge--cache' },
-  stale: { text: 'NOAA unreachable — showing cached data', className: 'badge badge--stale' },
-} as const
-
-export default function SourceBadge({ series }: { series: Series | null }) {
+/** Source timestamps describe fetches. The latest observation can be older. */
+export default function SourceBadge({
+  series, predictions,
+}: {
+  series: Series | null
+  predictions?: Series | null
+}) {
   if (!series) return null
-  const { text, className } = LABELS[series.source]
+  const oldData = series.source === 'stale'
+  const oldTide = predictions?.source === 'stale'
+  const stale = oldData || oldTide
+  const cached = series.source === 'cache' || predictions?.source === 'cache'
+  const tone = stale ? 'stale' : cached ? 'cache' : 'live'
+  const label = stale
+    ? oldData && oldTide ? 'Stale readings and predictions' : oldData ? 'Stale readings' : 'Stale predictions'
+    : cached ? 'Includes cached data' : 'Fetched from NOAA'
+  const timestamps = [series, predictions]
+    .filter((s) => s && (!stale || s.source === 'stale'))
+    .map((s) => Date.parse(s?.fetched_at ?? ''))
+  const oldest = Math.min(...timestamps)
   return (
-    <span className={className}>
+    <span className={`badge badge--${tone}`} role="status">
       <span className="badge-dot" aria-hidden="true" />
-      {text}
-      {series.fetched_at && ` · ${fmtTime(Date.parse(series.fetched_at))}`}
+      {label}
+      {Number.isFinite(oldest) && (
+        <time dateTime={new Date(oldest).toISOString()}>· fetched {fmtDayTime(oldest)}</time>
+      )}
     </span>
   )
 }

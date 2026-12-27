@@ -67,8 +67,7 @@ function describe(anomaly: Anomaly, nowMs: number, units: Units): Row {
   }
 }
 
-/** The detector's recorded anomalies, newest first. A pure view of what it
- * already found: an empty list means a quiet coast, not a broken pipeline. */
+/** Historical findings only. The API cannot attest to detector coverage. */
 export default function AnomalyFeed({ anomalies, loading, error, onRetry, nowMs, units }: Props) {
   // the API already sorts, but the feed's ordering shouldn't depend on that
   const rows = useMemo(
@@ -83,7 +82,7 @@ export default function AnomalyFeed({ anomalies, loading, error, onRetry, nowMs,
     <section className="card anomaly-card" aria-labelledby="anomaly-heading">
       <div className="chart-head">
         <h3 id="anomaly-heading">Recent anomalies</h3>
-        {rows.length > 0 && <span className="panel-sub">{rows.length} recorded · newest first</span>}
+        {!error && rows.length > 0 && <span className="panel-sub">{rows.length} recorded · newest first</span>}
       </div>
 
       {error ? (
@@ -99,8 +98,8 @@ export default function AnomalyFeed({ anomalies, loading, error, onRetry, nowMs,
         <p className="placeholder">Loading anomalies…</p>
       ) : rows.length === 0 ? (
         <p className="placeholder">
-          No anomalies recorded
-          <span className="placeholder-sub">every station is within its normal range</span>
+          No anomalies recorded by the detector
+          <span className="placeholder-sub">Readings or predictions may be missing. Check the latest station observations above.</span>
         </p>
       ) : (
         <ul className="anomaly-list">
@@ -121,6 +120,10 @@ export default function AnomalyFeed({ anomalies, loading, error, onRetry, nowMs,
           ))}
         </ul>
       )}
+      <p className="panel-sub anomaly-source">
+        This feed can be delayed or incomplete. Check the{' '}
+        <a href="https://www.weather.gov/">National Weather Service</a> for official warnings.
+      </p>
     </section>
   )
 }
