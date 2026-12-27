@@ -73,6 +73,22 @@ def test_refresh_always_pulls_full_window(client):
 
 
 @respx.mock
+def test_malformed_refresh_keeps_original_snapshot_stale(client, db):
+    malformed = water_level_payload()
+    malformed["data"][0]["v"] = "NaN"
+    respx.get(NOAA_URL).mock(
+        side_effect=[Response(200, json=water_level_payload()), Response(200, json=malformed)]
+    )
+    before = client.get(READINGS_URL).json()
+    _age_fetch_log(db, minutes=60)
+    last_success = db.get(FetchLog, ("9414290", "water_level")).fetched_at
+    after = client.get(READINGS_URL).json()
+    assert after["source"] == "stale"
+    assert after["readings"] == before["readings"]
+    assert db.get(FetchLog, ("9414290", "water_level")).fetched_at == last_success
+
+
+@respx.mock
 def test_stale_cache_served_when_noaa_is_down(client, db):
     route = respx.get(NOAA_URL)
     route.side_effect = [Response(200, json=water_level_payload()), Response(500)]

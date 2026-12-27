@@ -89,6 +89,7 @@ a {
 /* Header */
 .app-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
 }
@@ -435,6 +436,17 @@ a.panel-sub:hover {
   padding: 14px 16px;
 }
 
+.anomaly-source {
+  margin: 12px 0 0;
+  line-height: 1.5;
+}
+
+.anomaly-card .anomaly-source,
+.anomaly-card .placeholder,
+.anomaly-card .placeholder-sub {
+  color: var(--text-secondary);
+}
+
 .anomaly-list {
   list-style: none;
   margin: 0;
@@ -585,8 +597,7 @@ a.panel-sub:hover {
   font-size: 14px;
 }
 
-/* Second line of an empty state: says why it's empty, so a quiet system
-   doesn't read as a broken one. */
+/* Second line of an empty state. */
 .placeholder-sub {
   display: block;
   margin-top: 3px;
@@ -648,6 +659,6 @@ a.panel-sub:hover {
   }
 
   .badge {
-    display: none;
+    margin-left: 0;
   }
 }

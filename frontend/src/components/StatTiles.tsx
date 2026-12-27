@@ -1,10 +1,10 @@
 import { useMemo } from 'react'
 import {
+  fmtDayTime,
   fmtDuration,
   fmtLevel,
   fmtTemp,
   fmtTime,
-  latestSurge,
   nextExtreme,
   type TidePoint,
   type Units,
@@ -39,13 +39,18 @@ export default function StatTiles({ points, predicted, product, nowMs, units, fl
       ]
     }
 
-    const surge = latestSurge(points)
+    // A missing prediction must neither suppress a flood threshold crossing
+    // nor substitute a previous matched observation for the latest one.
+    const latest = points.findLast((p) => p.observed !== undefined)
     const extreme = nextExtreme(predicted, nowMs)
-    if (!surge) return []
-    const sign = surge.surge >= 0 ? '+' : '−'
+    if (latest?.observed === undefined) {
+      return points.length ? [{ label: 'Observed', value: '—', sub: 'No observations in this window' }] : []
+    }
+    const residual = latest.predicted == null ? null : latest.observed - latest.predicted
+    const sign = residual == null || residual === 0 ? '' : residual > 0 ? '+' : '−'
     const floodTile: Tile[] = []
     if (floodMinor != null) {
-      const headroom = floodMinor - surge.observed
+      const headroom = floodMinor - latest.observed
       floodTile.push(
         headroom > 0
           ? {
@@ -54,19 +59,24 @@ export default function StatTiles({ points, predicted, product, nowMs, units, fl
               sub: `NWS stage at ${fmtLevel(floodMinor, units)}`,
             }
           : {
-              label: 'Flood stage',
-              value: 'Flooding',
-              sub: `${fmtLevel(-headroom, units)} above NWS minor stage`,
+              label: 'NWS minor flood stage',
+              value: headroom < 0 ? 'Exceeded' : 'Reached',
+              sub: `Threshold at ${fmtLevel(floodMinor, units)}`,
             },
       )
     }
     return [
-      { label: 'Observed', value: fmtLevel(surge.observed, units), sub: fmtTime(surge.t) },
-      { label: 'Predicted', value: fmtLevel(surge.predicted, units), sub: 'astronomical tide' },
+      { label: 'Observed', value: fmtLevel(latest.observed, units), sub: fmtDayTime(latest.t) },
+      {
+        label: 'Predicted',
+        value: latest.predicted == null ? '—' : fmtLevel(latest.predicted, units),
+        sub: latest.predicted == null ? 'No matching prediction' : 'astronomical tide',
+      },
       {
         label: 'Surge residual',
-        value: `${sign}${fmtLevel(Math.abs(surge.surge), units)}`,
-        sub: surge.surge >= 0 ? 'above prediction' : 'below prediction',
+        value: residual == null ? '—' : `${sign}${fmtLevel(Math.abs(residual), units)}`,
+        sub: residual == null ? 'Unknown' : residual === 0 ? 'at prediction'
+          : residual > 0 ? 'above prediction' : 'below prediction',
       },
       extreme
         ? {

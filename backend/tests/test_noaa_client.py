@@ -53,6 +53,42 @@ def test_no_data_error_is_an_empty_series_not_a_failure():
 
 
 @respx.mock
+def test_zero_is_an_observation_even_when_the_payload_uses_numbers():
+    rows = [{"t": "2026-07-09 10:00", "v": 0}, {"t": "2026-07-09 10:06", "v": None}]
+    respx.get(NOAA_URL).mock(return_value=Response(200, json={"data": rows}))
+    assert _client().fetch_series("9414290", "water_level", BEGIN, END) == [
+        (datetime(2026, 7, 9, 10, 0), 0.0)
+    ]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        [],
+        {},
+        {"error": None},
+        {"data": {}},
+        {"predictions": []},
+        {"data": [None]},
+        {"data": [{"v": "1.4"}]},
+        {"data": [{"t": "2026-07-09 10:00", "v": "NaN"}]},
+        {"data": [{"t": "2026-07-09 10:00", "v": "-inf"}]},
+        {"data": [{"t": "2026-07-09 10:00", "v": True}]},
+    ],
+)
+@respx.mock
+def test_malformed_series_is_neither_retried_nor_cached(payload):
+    route = respx.get(NOAA_URL).mock(return_value=Response(200, json=payload))
+    client = _client(cache_ttl=60)
+    with pytest.raises(NoaaError):
+        client.fetch_series("9414290", "water_level", BEGIN, END)
+    assert route.call_count == 1
+    route.mock(return_value=Response(200, json={"data": []}))
+    assert client.fetch_series("9414290", "water_level", BEGIN, END) == []
+    assert route.call_count == 2
+
+
+@respx.mock
 def test_non_json_body_raises_noaa_error_not_a_crash():
     """A 200 with an HTML maintenance page must degrade like any NOAA failure."""
     respx.get(NOAA_URL).mock(return_value=Response(200, text="<html>scheduled maintenance</html>"))

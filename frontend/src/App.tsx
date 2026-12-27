@@ -17,6 +17,14 @@ const errorMessage = (err: unknown) => (err instanceof Error ? err.message : 'Re
 
 const initialState = readUrlState(window.location.search)
 
+interface SeriesResult {
+  selection: string
+  tick: number
+  observed: Series | null
+  predicted: Series | null
+  error: string | null
+}
+
 /** Shimmer placeholders shown only on the very first load (no data yet). */
 function LoadingSkeleton() {
   return (
@@ -47,10 +55,16 @@ export default function App() {
   const [units, setUnits] = useState(initialState.units)
   const [refreshTick, setRefreshTick] = useState(0)
 
-  const [observed, setObserved] = useState<Series | null>(null)
-  const [predicted, setPredicted] = useState<Series | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [seriesError, setSeriesError] = useState<string | null>(null)
+  const [nowMs, setNowMs] = useState(Date.now)
+  const [result, setResult] = useState<SeriesResult | null>(null)
+  // Keep a previous chart during a refresh of the same view only. A new
+  // station or product must never inherit its predecessor's label or units.
+  const selection = JSON.stringify([selectedId, product, hours])
+  const active = result?.selection === selection ? result : null
+  const observed = active?.observed ?? null
+  const predicted = active?.predicted ?? null
+  const loading = active?.tick !== refreshTick
+  const seriesError = active?.error
 
   const [anomalies, setAnomalies] = useState<Anomaly[]>([])
   const [anomaliesLoading, setAnomaliesLoading] = useState(true)
@@ -60,6 +74,7 @@ export default function App() {
     const ctrl = new AbortController()
     fetchStations(ctrl.signal)
       .then((list) => {
+        if (ctrl.signal.aborted) return
         setStations(list)
         // keep a station from the URL only if it actually exists
         setSelectedId((cur) => (cur && list.some((s) => s.id === cur) ? cur : DEFAULT_STATION))
@@ -71,27 +86,29 @@ export default function App() {
   }, [])
 
   useEffect(() => {
-    if (!selectedId) return
+    if (!selectedId || !stations.some((s) => s.id === selectedId)) return
     const ctrl = new AbortController()
-    setLoading(true)
-    setSeriesError(null)
     const wantPredictions = product === 'water_level'
     Promise.all([
       fetchReadings(selectedId, product, hours, ctrl.signal),
-      wantPredictions ? fetchPredictions(selectedId, hours, ctrl.signal) : Promise.resolve(null),
+      // An unavailable tide prediction still leaves a usable absolute level.
+      wantPredictions ? fetchPredictions(selectedId, hours, ctrl.signal).catch(() => null) : Promise.resolve(null),
     ])
       .then(([obs, pred]) => {
-        setObserved(obs)
-        setPredicted(pred)
+        if (ctrl.signal.aborted) return
+        if (obs.station_id !== selectedId || obs.product !== product) {
+          throw new Error('Received readings for a different station or product.')
+        }
+        const forecast = pred?.station_id === selectedId && pred.product === 'predictions' ? pred : null
+        setResult({ selection, tick: refreshTick, observed: obs, predicted: forecast, error: null })
+        setNowMs(Date.now())
       })
       .catch((err) => {
-        if (!ctrl.signal.aborted) setSeriesError(errorMessage(err))
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false)
+        if (ctrl.signal.aborted) return
+        setResult({ selection, tick: refreshTick, observed: null, predicted: null, error: errorMessage(err) })
       })
     return () => ctrl.abort()
-  }, [selectedId, product, hours, refreshTick])
+  }, [selectedId, product, hours, refreshTick, selection, stations])
 
   // shareable URLs: reflect the current view without spamming history
   useEffect(() => {
@@ -104,9 +121,11 @@ export default function App() {
   useEffect(() => {
     const ctrl = new AbortController()
     fetchOverview(ctrl.signal)
-      .then((data) => setOverview(data.stations))
+      .then((data) => {
+        if (!ctrl.signal.aborted) setOverview(data.stations)
+      })
       .catch(() => {
-        // map falls back to uncolored markers; not worth an error state
+        if (!ctrl.signal.aborted) setOverview([])
       })
     return () => ctrl.abort()
   }, [refreshTick])
@@ -115,9 +134,13 @@ export default function App() {
   // of the selected station and cover every station at once
   useEffect(() => {
     const ctrl = new AbortController()
-    setAnomaliesError(null)
     fetchAnomalies(ANOMALY_LIMIT, ctrl.signal)
-      .then((data) => setAnomalies(data.anomalies))
+      .then((data) => {
+        if (ctrl.signal.aborted) return
+        setAnomaliesError(null)
+        setAnomalies(data.anomalies)
+        setNowMs(Date.now())
+      })
       .catch((err) => {
         if (!ctrl.signal.aborted) setAnomaliesError(errorMessage(err))
       })
@@ -129,27 +152,30 @@ export default function App() {
 
   // keep a visible dashboard live; hidden tabs don't poll
   useEffect(() => {
-    const id = setInterval(() => {
-      if (document.visibilityState === 'visible') setRefreshTick((t) => t + 1)
-    }, REFRESH_INTERVAL_MS)
-    return () => clearInterval(id)
+    function refresh() {
+      if (document.visibilityState !== 'visible') return
+      setNowMs(Date.now())
+      setRefreshTick((t) => t + 1)
+    }
+    const id = setInterval(refresh, REFRESH_INTERVAL_MS)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', refresh)
+    }
   }, [])
 
   const points = useMemo(
     () => mergeSeries(observed?.readings ?? [], predicted?.readings ?? []),
     [observed, predicted],
   )
-  const nowMs = useMemo(() => Date.now(), [observed]) // eslint-disable-line react-hooks/exhaustive-deps
   const selectedStation = stations.find((s) => s.id === selectedId)
   const overviewById = useMemo(
     () => Object.fromEntries(overview.map((row) => [row.station.id, row])),
     [overview],
   )
 
-  const emptyMessage =
-    product === 'water_temperature'
-      ? 'No water temperature sensor at this station.'
-      : 'No data available for this station.'
+  const emptyMessage = 'No readings available for this station and time range.'
 
   return (
     <div className="app">
@@ -159,7 +185,7 @@ export default function App() {
           <h1>Tideline</h1>
           <p>NOAA water levels vs. predicted tide</p>
         </div>
-        <SourceBadge series={observed} />
+        <SourceBadge series={observed} predictions={predicted} />
       </header>
 
       <main className="layout">
@@ -233,6 +259,14 @@ export default function App() {
             <LoadingSkeleton />
           ) : (
             <>
+              {product === 'water_level' && observed && !predicted && (
+                <div className="card error-card" role="alert">
+                  <span>Predictions unavailable. Surge cannot be calculated.</span>
+                  <button type="button" disabled={loading} onClick={() => setRefreshTick((t) => t + 1)}>
+                    Retry
+                  </button>
+                </div>
+              )}
               <StatTiles
                 points={points}
                 predicted={predicted?.readings ?? []}

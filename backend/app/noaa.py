@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING
 import httpx
 
 from . import metrics
+from .measurements import reading_value
 
 if TYPE_CHECKING:
     from .config import Settings
@@ -147,20 +148,34 @@ class NoaaClient:
             # ambiguous but deterministic for this response — fail without retry.
             raise NoaaError(f"NOAA request failed: {exc}") from exc
 
+        if not isinstance(payload, dict):
+            raise NoaaError("Invalid NOAA response")
         if "error" in payload:
-            message = payload["error"].get("message", "unknown NOAA error").strip()
+            error = payload["error"]
+            if not isinstance(error, dict) or not isinstance(error.get("message"), str):
+                raise NoaaError("Invalid NOAA error response")
+            message = error["message"].strip()
             if NO_DATA_MARKER in message:
                 return []
             raise NoaaError(message)
 
         # Observed products return rows under "data", predictions under "predictions"
-        rows = payload.get("data") or payload.get("predictions") or []
+        rows = payload.get("predictions" if product == "predictions" else "data")
+        if not isinstance(rows, list):
+            raise NoaaError("Invalid NOAA series for this product")
         series: Series = []
         for row in rows:
-            if not row.get("v"):  # sensor gaps come back as empty strings
+            if not isinstance(row, dict) or "v" not in row:
+                raise NoaaError("Invalid NOAA reading")
+            if row["v"] in (None, ""):  # A sensor gap is distinct from zero.
                 continue
-            ts = datetime.strptime(row["t"], RESPONSE_TS_FMT)
-            series.append((ts, float(row["v"])))
+            try:
+                ts = datetime.strptime(row["t"], RESPONSE_TS_FMT)
+                series.append((ts, reading_value(row["v"])))
+            except (KeyError, TypeError, ValueError, OverflowError) as exc:
+                # Let the service fall back to its stale snapshot. Caching only
+                # part of a malformed response would mark the whole series fresh.
+                raise NoaaError("Invalid NOAA reading or timestamp") from exc
         return series
 
 

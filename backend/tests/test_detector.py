@@ -240,6 +240,21 @@ def test_unprocessable_is_not_raised_for_a_valid_message(db: Session) -> None:
     assert len(db.scalars(select(Anomaly)).all()) == 1
 
 
+@pytest.mark.parametrize("value", [True, False, "NaN", "Infinity", "-inf", 10**400])
+def test_invalid_event_cannot_create_a_verdict(db: Session, value: object) -> None:
+    payload = {**json.loads(_event(1.4)), "value": value}
+    with pytest.raises(Unprocessable):
+        handle_message(db, json.dumps(payload).encode())
+    assert not db.scalars(select(Anomaly)).all()
+
+
+def test_offset_and_naive_utc_events_refer_to_the_same_instant(db: Session) -> None:
+    payload = {**json.loads(_event(1.4)), "ts": "2026-08-08T05:00:00-07:00"}
+    handle_message(db, json.dumps(payload).encode())
+    handle_message(db, _event(1.4))
+    assert db.scalars(select(Anomaly.ts)).all() == [TS]
+
+
 def test_a_reading_for_an_unknown_station_is_not_dead_lettered(db: Session) -> None:
     """Not the message's fault. The station may simply not be seeded yet, so
     retrying could legitimately succeed later — this must not be discarded."""

@@ -112,12 +112,20 @@ describe('ordering and timestamps', () => {
 })
 
 describe('empty, loading and error states', () => {
-  it('says the coast is quiet rather than showing nothing', () => {
+  it('does not infer normal conditions from an empty store', () => {
     const html = render()
 
     expect(html).toContain('No anomalies recorded')
-    expect(html).toContain('within its normal range')
+    expect(html).toContain('Readings or predictions may be missing')
+    expect(html).not.toContain('within its normal range')
     expect(html).not.toContain('anomaly-list')
+  })
+
+  it('keeps the official warning source available for empty, populated and failed feeds', () => {
+    for (const html of [render(), render({ anomalies: [anomaly()] }), render({ error: 'offline' })]) {
+      expect(html).toContain('delayed or incomplete')
+      expect(html).toContain('href="https://www.weather.gov/"')
+    }
   })
 
   it('shows a loading placeholder only while the first fetch is in flight', () => {
@@ -139,5 +147,6 @@ describe('empty, loading and error states', () => {
     const html = render({ error: 'boom', anomalies: [anomaly()] })
 
     expect(html).not.toContain('anomaly-list')
+    expect(html).not.toContain('recorded · newest first')
   })
 })

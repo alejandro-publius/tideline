@@ -19,7 +19,7 @@ import logging
 import signal
 import sys
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from types import FrameType
 
 import pika
@@ -32,14 +32,14 @@ from . import metrics
 from .config import get_settings
 from .database import make_engine
 from .logging_config import configure_logging
+from .measurements import reading_value
 from .models import Anomaly, Reading, Station
 from .service import flood_stage, utcnow
 
 logger = logging.getLogger("tideline.detector")
 
 QUEUE_NAME = "anomaly.detector"
-# Bind to every product; only water_level currently yields a verdict, but a new
-# product starts flowing here without a broker change.
+# Either member of an observation/prediction pair can arrive last.
 BINDING_KEY = "reading.*"
 # Messages the detector can never process are parked here for a human to look at.
 DEAD_LETTER_QUEUE = "anomaly.detector.dead"
@@ -75,6 +75,16 @@ def evaluate_flood(station: Station, value: float) -> Verdict | None:
     return None if severity is None else Verdict(kind="flood", severity=severity)
 
 
+def _cached_value(db: Session, station_id: str, product: str, ts: datetime) -> float | None:
+    return db.scalar(
+        select(Reading.value).where(
+            Reading.station_id == station_id,
+            Reading.product == product,
+            Reading.ts == ts,
+        )
+    )
+
+
 def evaluate_surge(
     db: Session, station_id: str, ts: datetime, value: float, threshold: float
 ) -> Verdict | None:
@@ -89,13 +99,7 @@ def evaluate_surge(
     Returns None when there is no prediction for that timestamp; a missing
     prediction is an absence of evidence, not evidence of calm.
     """
-    predicted = db.scalar(
-        select(Reading.value).where(
-            Reading.station_id == station_id,
-            Reading.product == "predictions",
-            Reading.ts == ts,
-        )
-    )
+    predicted = _cached_value(db, station_id, "predictions", ts)
     if predicted is None:
         return None
 
@@ -139,19 +143,15 @@ def record(
     sometimes see the same reading twice: a consumer that commits its work and
     then dies before acknowledging is handed that message again on restart.
 
-    Verdicts are a pure function of the reading, so a second look reaches the
-    same conclusion and there is nothing to update — the existing row is already
-    correct. Returns the number of rows actually written.
+    A prediction that lands later can add a surge verdict to a reading that
+    already has a flood verdict. Return and count only newly committed rows.
     """
-    already_recorded = set(
-        db.scalars(
-            select(Anomaly.kind).where(
-                Anomaly.station_id == station_id,
-                Anomaly.product == product,
-                Anomaly.ts == ts,
-            )
-        )
+    recorded_kinds = select(Anomaly.kind).where(
+        Anomaly.station_id == station_id,
+        Anomaly.product == product,
+        Anomaly.ts == ts,
     )
+    already_recorded = set(db.scalars(recorded_kinds))
     new = [verdict for verdict in verdicts if verdict.kind not in already_recorded]
     if not new:
         return 0
@@ -172,15 +172,26 @@ def record(
     try:
         db.commit()
     except IntegrityError:
-        # The check above is not atomic, so two consumers handling the same
-        # redelivered reading can both pass it. The unique constraint is the real
-        # guarantee; losing that race just means the row already exists.
+        # A concurrent flood-only insert can roll back our whole batch, including
+        # the new surge row. Let the broker retry unless every kind is present.
         db.rollback()
+        if not {v.kind for v in new}.issubset(db.scalars(recorded_kinds)):
+            raise
         logger.debug(
             "anomaly already recorded by another consumer",
             extra={"station": station_id, "ts": ts.isoformat()},
         )
         return 0
+    for verdict in new:
+        metrics.ANOMALY_EVENTS.inc(result=verdict.kind)
+    logger.info(
+        "anomaly recorded",
+        extra={
+            "station": station_id,
+            "value": value,
+            "verdicts": ",".join(f"{v.kind}:{v.severity}" for v in new),
+        },
+    )
     return len(new)
 
 
@@ -192,13 +203,16 @@ def parse(body: bytes) -> tuple[str, str, datetime, float]:
     """
     try:
         payload = json.loads(body)
-        return (
-            str(payload["station_id"]),
-            str(payload["product"]),
-            datetime.fromisoformat(payload["ts"]),
-            float(payload["value"]),
-        )
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+        station, product = payload["station_id"], payload["product"]
+        if not all(isinstance(key, str) and key.strip() for key in (station, product)):
+            raise ValueError("missing station or product")
+        if "T" not in payload["ts"]:
+            raise ValueError("expected an ISO-8601 timestamp with a time")
+        ts = datetime.fromisoformat(payload["ts"])
+        if ts.tzinfo is not None:
+            ts = ts.astimezone(UTC).replace(tzinfo=None)
+        return station, product, ts, reading_value(payload["value"])
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise Unprocessable(f"malformed reading event: {exc}") from exc
 
 
@@ -210,28 +224,26 @@ def handle_message(db: Session, body: bytes) -> None:
     """
     station_id, product, ts, value = parse(body)
 
+    if product == "predictions":
+        # Each product commits and publishes separately. The observation may
+        # already have been acknowledged before this prediction was available.
+        # Re-evaluate that observation, never the forecast as a measured level.
+        observed = _cached_value(db, station_id, "water_level", ts)
+        if observed is None:
+            metrics.ANOMALY_EVENTS.inc(result="no_verdict")
+            return
+        product, value = "water_level", observed
+
     verdicts = evaluate(db, station_id, product, ts, value)
     if not verdicts:
-        metrics.ANOMALY_EVENTS.inc(result="clear")
+        # This includes incomplete pairs. It is not an all-clear signal.
+        metrics.ANOMALY_EVENTS.inc(result="no_verdict")
         return
 
     written = record(db, station_id, product, ts, value, verdicts)
     if not written:
-        # A redelivery of something already handled. Normal under at-least-once,
-        # worth counting so a spike in redeliveries is visible.
+        # Both events can see an already complete pair, even without redelivery.
         metrics.ANOMALY_EVENTS.inc(result="duplicate")
-        return
-
-    for verdict in verdicts:
-        metrics.ANOMALY_EVENTS.inc(result=verdict.kind)
-    logger.info(
-        "anomaly recorded",
-        extra={
-            "station": station_id,
-            "value": value,
-            "verdicts": ",".join(f"{v.kind}:{v.severity}" for v in verdicts),
-        },
-    )
 
 
 def run() -> None:
